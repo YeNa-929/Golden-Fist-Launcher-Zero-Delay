@@ -708,18 +708,47 @@ void update_input() {
     SDL_JoystickID* ids = SDL_GetGamepads(&count);
     for (int i = 0; i < count; ++i) {
         SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]);
-        if (pad == nullptr) pad = SDL_OpenGamepad(ids[i]);
-        if (pad == nullptr) continue;
         os::GamepadState state{};
-        for (const PadButton& b : kPadButtons) {
-            if (SDL_GetGamepadButton(pad, b.button)) state.buttons |= b.vpad;
+        if (pad != nullptr || (pad = SDL_OpenGamepad(ids[i])) != nullptr) {
+            for (const PadButton& b : kPadButtons) {
+                if (SDL_GetGamepadButton(pad, b.button)) state.buttons |= b.vpad;
+            }
+            if (axis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 0.5f) state.buttons |= os::vpad::kZL;
+            if (axis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 0.5f) state.buttons |= os::vpad::kZR;
+            state.left_x = axis(pad, SDL_GAMEPAD_AXIS_LEFTX);
+            state.left_y = -axis(pad, SDL_GAMEPAD_AXIS_LEFTY);
+            state.right_x = axis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
+            state.right_y = -axis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+        } else {
+            // Zero Delay and similar USB arcade encoders may expose a HID
+            // joystick without a mapping in SDL's gamepad database. Keep the
+            // conventional arcade layout usable instead of dropping it.
+            SDL_Joystick* joystick = SDL_OpenJoystick(ids[i]);
+            if (joystick == nullptr) continue;
+            constexpr SDL_GamepadButton buttons[] = {
+                SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST,
+                SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
+                SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START,
+                SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
+                SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK,
+                SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN,
+                SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
+            };
+            constexpr uint32_t vpad[] = {
+                os::vpad::kB, os::vpad::kA, os::vpad::kY, os::vpad::kX,
+                os::vpad::kMinus, os::vpad::kPlus, os::vpad::kL, os::vpad::kR,
+                os::vpad::kStickL, os::vpad::kStickR, os::vpad::kUp, os::vpad::kDown,
+                os::vpad::kLeft, os::vpad::kRight,
+            };
+            for (int button = 0; button < SDL_GetNumJoystickButtons(joystick) && button < 32; ++button) {
+                if (!SDL_GetJoystickButton(joystick, button)) continue;
+                if (button < static_cast<int>(std::size(buttons))) state.buttons |= vpad[button];
+            }
+            if (SDL_GetNumJoystickAxes(joystick) >= 2) {
+                state.left_x = SDL_GetJoystickAxis(joystick, 0) / 32767.0f;
+                state.left_y = -SDL_GetJoystickAxis(joystick, 1) / 32767.0f;
+            }
         }
-        if (axis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 0.5f) state.buttons |= os::vpad::kZL;
-        if (axis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 0.5f) state.buttons |= os::vpad::kZR;
-        state.left_x = axis(pad, SDL_GAMEPAD_AXIS_LEFTX);
-        state.left_y = -axis(pad, SDL_GAMEPAD_AXIS_LEFTY);
-        state.right_x = axis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
-        state.right_y = -axis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
         devices.push_back({ids[i], state});
     }
     SDL_free(ids);
