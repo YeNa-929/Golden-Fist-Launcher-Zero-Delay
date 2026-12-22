@@ -25,6 +25,8 @@
 //           shader on upload (textures.cpp)
 //   streamout  no vertexPipelineStoresAndAtomics: stream-out written by a
 //           compute pass, the vertex shader made a compute shader (draw.cpp)
+//   notimeline  timeline semaphores off: per-command-buffer fences instead
+//           (automatic on Android Mali-G57, whose stock driver fails its timeline test)
 // TTT2_GPU=offscreen renders without a window: no surface, no swapchain,
 // frames "shown" at their time (captures work as usual).
 

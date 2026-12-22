@@ -387,12 +387,20 @@ void Context::init(const std::vector<const char*>& instance_extensions) {
     require(f13.dynamicRendering, "dynamicRendering");
     require(f13.synchronization2, "synchronization2");
     require(f13.shaderDemoteToHelperInvocation, "shaderDemoteToHelperInvocation");
-    timeline_semaphore = f12.timelineSemaphore;
+    bool skip_timeline = forced("notimeline");
+#if defined(__ANDROID__)
+    // The stock Mali-G57 advertises timelineSemaphore but fails the timeline
+    // semaphore validation test. The feature bit alone is not sufficient.
+    skip_timeline |= std::strstr(properties.deviceName, "Mali-G57") != nullptr;
+#endif
+    timeline_semaphore = f12.timelineSemaphore && !skip_timeline;
     if (!timeline_semaphore) {
         // The renderer can track submissions with fences, but its presentation
         // hand-off must stay on the graphics queue without timeline semaphores.
         present_family = UINT32_MAX;
-        std::fprintf(stderr, "ttt2: GPU: timeline semaphores are unavailable; using binary semaphore and fence sync\n");
+        std::fprintf(stderr, "ttt2: GPU: %s; using binary semaphore and fence sync\n",
+                     f12.timelineSemaphore ? "timeline semaphores disabled by TTT2_GPU_FORCE or Mali-G57 workaround"
+                                           : "timeline semaphores are unavailable");
     }
     // (Forced: not enabled either, so that the validation layer would name a store left in a vertex shader.)
     vertex_stores = f2.features.vertexPipelineStoresAndAtomics && !forced("streamout");
@@ -407,7 +415,7 @@ void Context::init(const std::vector<const char*>& instance_extensions) {
     VkPhysicalDeviceVulkan12Features e12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     e12.bufferDeviceAddress = VK_TRUE;
     e12.samplerMirrorClampToEdge = f12.samplerMirrorClampToEdge;
-    e12.timelineSemaphore = f12.timelineSemaphore;
+    e12.timelineSemaphore = timeline_semaphore ? VK_TRUE : VK_FALSE;
     e12.pNext = &e13;
     VkPhysicalDeviceCustomBorderColorFeaturesEXT eborder{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
     if (custom_border_color) {
@@ -463,7 +471,12 @@ void Context::init(const std::vector<const char*>& instance_extensions) {
     // is gone this can go.
     VkPhysicalDeviceExtendedDynamicStateFeaturesEXT eds{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
-    if (has_extension(available, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME)) {
+    VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+    properties2.pNext = &driver;
+    vkGetPhysicalDeviceProperties2(physical, &properties2);
+    if (driver.driverID == VK_DRIVER_ID_MESA_RADV &&
+        has_extension(available, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME)) {
         VkPhysicalDeviceFeatures2 query{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
         query.pNext = &eds;
         vkGetPhysicalDeviceFeatures2(physical, &query);
