@@ -186,6 +186,20 @@ void note_controller(const SDL_Event& event) {
             set_controller(kind_of(event.gaxis.which));
         }
         break;
+    case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
+        if (SDL_IsGamepad(event.jbutton.which)) break;
+        g_controller_used = true;
+        g_last_used = event.jbutton.which;
+        set_controller(Controller::kOther);
+        break;
+    case SDL_EVENT_JOYSTICK_AXIS_MOTION:
+        if (SDL_IsGamepad(event.jaxis.which)) break;
+        if (std::abs(event.jaxis.value) > 16000) {
+            g_controller_used = true;
+            g_last_used = event.jaxis.which;
+            set_controller(Controller::kOther);
+        }
+        break;
     case SDL_EVENT_KEY_DOWN:
         if (controller_keyboard(event.key.which)) break;
         g_controller_used = true;
@@ -705,11 +719,15 @@ void update_input() {
     devices.push_back({kKeyboard, keyboard});
 
     int count = 0;
-    SDL_JoystickID* ids = SDL_GetGamepads(&count);
+    // Include unmapped HID joysticks: SDL_GetGamepads omits precisely the
+    // arcade encoders that need the raw joystick fallback below.
+    SDL_JoystickID* ids = SDL_GetJoysticks(&count);
     for (int i = 0; i < count; ++i) {
-        SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]);
         os::GamepadState state{};
-        if (pad != nullptr || (pad = SDL_OpenGamepad(ids[i])) != nullptr) {
+        if (SDL_IsGamepad(ids[i])) {
+            SDL_Gamepad* pad = SDL_GetGamepadFromID(ids[i]);
+            if (pad == nullptr) pad = SDL_OpenGamepad(ids[i]);
+            if (pad == nullptr) continue;
             for (const PadButton& b : kPadButtons) {
                 if (SDL_GetGamepadButton(pad, b.button)) state.buttons |= b.vpad;
             }
