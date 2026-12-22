@@ -410,8 +410,7 @@ bool Renderer::want_view_replay() {
     if (!logging_ || overlay::current().window == nullptr) return false;
     const uint64_t generation = overlay::window_generation();
     if (generation == view_generation_) return false; // (no new window: a paused or held frame)
-    uint64_t done = 0;
-    VK_CHECK(vkGetSemaphoreCounterValue(ctx_.device, timeline_, &done));
+    const uint64_t done = completed_value();
     if (done < previous_frame_ready_) return false; // (the GPU keeping up)
     view_generation_ = generation;
     return true;
@@ -826,8 +825,7 @@ bool Renderer::want_replays() {
         return false;
     }
 
-    uint64_t done = 0;
-    VK_CHECK(vkGetSemaphoreCounterValue(ctx_.device, timeline_, &done));
+    const uint64_t done = completed_value();
     if (done < previous_frame_ready_) {
         ++skipped_replays_;
         ++gpu_window_behind_;

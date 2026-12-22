@@ -485,8 +485,7 @@ bool Renderer::copy_into_swapchain(uint32_t i, uint64_t& ready) {
         for (VkSemaphore& s : early_acquired_) VK_CHECK(vkCreateSemaphore(ctx_.device, &semaphore, nullptr, &s));
     }
     const uint32_t k = early_next_;
-    uint64_t done = 0;
-    VK_CHECK(vkGetSemaphoreCounterValue(ctx_.device, timeline_, &done));
+    const uint64_t done = completed_value();
     if (done < early_acquired_value_[k]) { // its last wait not done yet
         ++missed_other_;
         return false;
@@ -881,15 +880,10 @@ void Renderer::present_timed(float reported_hz) {
             present_queue_.pop_front();
         }
         // Finished on the GPU first, then shown at its time.
-        uint64_t done = 0;
-        VK_CHECK(vkGetSemaphoreCounterValue(ctx_.device, timeline_, &done));
+        uint64_t done = completed_value();
         const bool waited = done < f.ready;
         if (waited) {
-            VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
-            wi.semaphoreCount = 1;
-            wi.pSemaphores = &timeline_;
-            wi.pValues = &f.ready;
-            VK_CHECK(vkWaitSemaphores(ctx_.device, &wi, 10'000'000'000ull));
+            wait_value(f.ready);
         }
         const double ready_at = now_seconds();
         // The lead is how long frames take from their swap until the GPU has
@@ -924,8 +918,7 @@ void Renderer::present_timed(float reported_hz) {
         // button to the screen would grow with each one and never shrink. (One copied early holds a swapchain
         // image: shown; early copies stop while the thread is behind.)
         if (f.swap_index == UINT32_MAX) {
-            uint64_t done = 0;
-            VK_CHECK(vkGetSemaphoreCounterValue(ctx_.device, timeline_, &done));
+            const uint64_t done = completed_value();
             const double now = now_seconds();
             std::lock_guard lock(present_mutex_);
             if (std::any_of(present_queue_.begin(), present_queue_.end(), [&](const QueuedFrame& g) {
@@ -1044,8 +1037,7 @@ void Renderer::present_every_refresh(float reported_hz) {
     // Shows the newest complete image at once (presents failing or not
     // reaching the screen), so the queue keeps draining. Under present_mutex_.
     const auto drain = [&] {
-        uint64_t done = 0;
-        VK_CHECK(vkGetSemaphoreCounterValue(ctx_.device, timeline_, &done));
+        const uint64_t done = completed_value();
         bool first = true;
         while (!present_queue_.empty() && done >= present_queue_.front().ready) {
             if (showing != UINT32_MAX) {
@@ -1202,8 +1194,7 @@ void Renderer::present_every_refresh(float reported_hz) {
         // The refresh the next present shows at, and its image.
         const int64_t at = refresh + static_cast<int64_t>(in_flight.size()) + 1;
         {
-            uint64_t done = 0;
-            VK_CHECK(vkGetSemaphoreCounterValue(ctx_.device, timeline_, &done));
+            const uint64_t done = completed_value();
             std::lock_guard lock(present_mutex_);
             int32_t chosen = -1;
             for (size_t i = 0; i < present_queue_.size(); ++i) {
@@ -1619,6 +1610,7 @@ void Renderer::record_present_blit(VkCommandBuffer cb, const Image& src, uint32_
 
 bool Renderer::present_image(uint32_t i, uint64_t ready, uint64_t present_id) {
     if (ctx_.offscreen) return true; // (finished: present_timed waited for it)
+    if (!ctx_.timeline_semaphore) wait_value(ready); // same queue: finish rendering before its present copy
     std::unique_lock swap(swap_mutex_);
 #if defined(__ANDROID__)
     if (!android_surface()) return false; // (the app in the background)
@@ -1752,10 +1744,16 @@ bool Renderer::present_image(uint32_t i, uint64_t ready, uint64_t present_id) {
     ti.pSignalSemaphoreValues = &signal_value;
 #endif
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.pNext = &ti;
-    si.waitSemaphoreCount = 2;
-    si.pWaitSemaphores = waits;
-    si.pWaitDstStageMask = wait_stages;
+    if (ctx_.timeline_semaphore) {
+        si.pNext = &ti;
+        si.waitSemaphoreCount = 2;
+        si.pWaitSemaphores = waits;
+        si.pWaitDstStageMask = wait_stages;
+    } else {
+        si.waitSemaphoreCount = 1;
+        si.pWaitSemaphores = &acquired_;
+        si.pWaitDstStageMask = wait_stages;
+    }
     si.commandBufferCount = 1;
     si.pCommandBuffers = &present_cmd_;
     si.signalSemaphoreCount = 1;

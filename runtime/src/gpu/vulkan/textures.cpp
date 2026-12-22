@@ -971,8 +971,7 @@ void Renderer::drop_target(Target* t) {
 // at a load).
 void Renderer::evict_unused() {
     if (!evict_ || frame_number_ % 60 != 0) return;
-    uint64_t done = 0;
-    VK_CHECK(vkGetSemaphoreCounterValue(ctx_.device, timeline_, &done));
+    const uint64_t done = completed_value();
     const auto unused = [&](uint64_t frame, uint64_t value) {
         return frame_number_ - frame >= kUnusedFrames && value <= done;
     };

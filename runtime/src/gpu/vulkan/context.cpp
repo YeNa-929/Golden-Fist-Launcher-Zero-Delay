@@ -387,6 +387,13 @@ void Context::init(const std::vector<const char*>& instance_extensions) {
     require(f13.dynamicRendering, "dynamicRendering");
     require(f13.synchronization2, "synchronization2");
     require(f13.shaderDemoteToHelperInvocation, "shaderDemoteToHelperInvocation");
+    timeline_semaphore = f12.timelineSemaphore;
+    if (!timeline_semaphore) {
+        // The renderer can track submissions with fences, but its presentation
+        // hand-off must stay on the graphics queue without timeline semaphores.
+        present_family = UINT32_MAX;
+        std::fprintf(stderr, "ttt2: GPU: timeline semaphores are unavailable; using binary semaphore and fence sync\n");
+    }
     // (Forced: not enabled either, so that the validation layer would name a store left in a vertex shader.)
     vertex_stores = f2.features.vertexPipelineStoresAndAtomics && !forced("streamout");
 

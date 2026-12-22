@@ -232,9 +232,10 @@ private:
     // ----------------------------------------------------- commands (renderer.cpp)
     VkCommandBuffer cmd();
     // Ends the command buffer being recorded and submits it; returns the
-    // timeline value that signals its completion. With `wait`, waits for
+    // submission value that signals its completion. With `wait`, waits for
     // every submission so far.
     uint64_t submit(bool wait);
+    uint64_t completed_value();
     void wait_value(uint64_t value);
     void barrier();
     uint8_t* upload(VkDeviceSize size, VkDeviceSize alignment, VkDeviceSize& offset);
@@ -951,7 +952,8 @@ private:
     static constexpr uint32_t kSlots = 32;
     struct Slot {
         VkCommandBuffer cmd = VK_NULL_HANDLE;
-        uint64_t value = 0; // timeline value of its last submission
+        VkFence fence = VK_NULL_HANDLE; // used only without timeline semaphores
+        uint64_t value = 0; // submission value of its last use
         bool replay = false; // begun while a replay was recorded (its GPU time is the replays')
         DescriptorPools descriptors; // without push descriptors: its sets' pools
     };
@@ -961,6 +963,7 @@ private:
     VkCommandBuffer cmd_ = VK_NULL_HANDLE; // being recorded
     bool recording_ = false;
     VkSemaphore timeline_ = VK_NULL_HANDLE;
+    std::atomic<uint64_t> completed_ = 0; // fence fallback's greatest completed submission
     uint64_t submitted_ = 0;               // value of the last submission
     uint64_t chunk_value_[UploadRing::kChunks] = {}; // last submission using each upload chunk
     uint32_t chunks_touched_ = 0;          // by the command buffer being recorded

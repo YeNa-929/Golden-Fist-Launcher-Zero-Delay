@@ -467,8 +467,7 @@ void Renderer::update_shadows() {
         }
     }
     if (!stream_out_in_place_.empty()) { // (written by submissions now finished: in guest memory)
-        uint64_t done = 0;
-        VK_CHECK(vkGetSemaphoreCounterValue(ctx_.device, timeline_, &done));
+        const uint64_t done = completed_value();
         std::erase_if(stream_out_in_place_, [&](const StreamOutRange& r) { return r.value <= done; });
     }
     std::vector<StreamShadow*> drop;

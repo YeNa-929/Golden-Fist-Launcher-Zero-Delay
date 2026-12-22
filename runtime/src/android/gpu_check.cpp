@@ -139,6 +139,8 @@ bool check_device(VkPhysicalDevice physical, std::string& out) {
     add(out, "  %-4s stores in vertex shaders%s\n", f2.features.vertexPipelineStoresAndAtomics ? "yes" : "no",
         f2.features.vertexPipelineStoresAndAtomics ? "" : " -> stream-out by a compute pass");
     out += "Optional:\n";
+    add(out, "  %-4s timeline semaphores%s\n", v12 && f12.timelineSemaphore ? "yes" : "no",
+        v12 && f12.timelineSemaphore ? "" : " -> binary semaphores and fences");
     add(out, "  %-4s custom border colours\n", has(exts, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME) ? "yes" : "no");
     add(out, "  %-4s memory budget\n", has(exts, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) ? "yes" : "no");
     add(out, "  %-4s present wait\n", has(exts, "VK_KHR_present_wait2") ? "yes" : "no");

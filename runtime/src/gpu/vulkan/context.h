@@ -66,6 +66,7 @@ struct Context {
     VkPhysicalDeviceProperties properties{};
     VkPhysicalDeviceMemoryProperties memory{};
     bool custom_border_color = false;
+    bool timeline_semaphore = false; // false: submission completion is tracked with binary fences
     bool validation = false;
     // VK_KHR_present_wait2: the presentation thread learns when each image
     // reaches the screen (surface support is checked separately).

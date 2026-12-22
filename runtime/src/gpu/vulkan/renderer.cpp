@@ -70,12 +70,19 @@ Renderer::Renderer() {
         cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         cai.commandBufferCount = 1;
         VK_CHECK(vkAllocateCommandBuffers(ctx_.device, &cai, &slot.cmd));
+        if (!ctx_.timeline_semaphore) {
+            VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+            VK_CHECK(vkCreateFence(ctx_.device, &fci, nullptr, &slot.fence));
+        }
     }
-    VkSemaphoreTypeCreateInfo tci{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-    tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-    VkSemaphoreCreateInfo tsci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    tsci.pNext = &tci;
-    VK_CHECK(vkCreateSemaphore(ctx_.device, &tsci, nullptr, &timeline_));
+    if (ctx_.timeline_semaphore) {
+        VkSemaphoreTypeCreateInfo tci{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+        tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        VkSemaphoreCreateInfo tsci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        tsci.pNext = &tci;
+        VK_CHECK(vkCreateSemaphore(ctx_.device, &tsci, nullptr, &timeline_));
+    }
     VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
     qci.queryCount = 2 * kSlots;
@@ -227,7 +234,43 @@ void Renderer::note_set_layout(VkPipelineLayout layout, VkDescriptorSetLayout se
     set_layouts_[layout] = set;
 }
 
+uint64_t Renderer::completed_value() {
+    if (ctx_.timeline_semaphore) {
+        uint64_t done = 0;
+        VK_CHECK(vkGetSemaphoreCounterValue(ctx_.device, timeline_, &done));
+        return done;
+    }
+    std::lock_guard lock(queue_mutex_);
+    uint64_t done = completed_.load(std::memory_order_relaxed);
+    for (const Slot& slot : slots_) {
+        if (slot.value <= done) continue;
+        const VkResult status = vkGetFenceStatus(ctx_.device, slot.fence);
+        if (status == VK_SUCCESS) done = slot.value;
+        else if (status != VK_NOT_READY) check_failed("vkGetFenceStatus", status, __FILE__, __LINE__);
+    }
+    completed_.store(done, std::memory_order_relaxed);
+    return done;
+}
+
 void Renderer::wait_value(uint64_t value) {
+    if (!ctx_.timeline_semaphore) {
+        const double begin = now_seconds();
+        std::lock_guard lock(queue_mutex_);
+        if (completed_.load(std::memory_order_relaxed) >= value) return;
+        const Slot* chosen = nullptr;
+        for (const Slot& slot : slots_) {
+            if (slot.value >= value && slot.value != 0 && (chosen == nullptr || slot.value < chosen->value)) chosen = &slot;
+        }
+        if (chosen == nullptr) {
+            fatal("Vulkan: no fence tracks submission %llu", static_cast<unsigned long long>(value));
+        }
+        const VkResult r = vkWaitForFences(ctx_.device, 1, &chosen->fence, VK_TRUE, 10'000'000'000ull);
+        if (r != VK_SUCCESS) fatal("Vulkan: the GPU did not finish a submission (%d)", static_cast<int>(r));
+        completed_.store(std::max(completed_.load(std::memory_order_relaxed), chosen->value), std::memory_order_relaxed);
+        wait_seconds_ += now_seconds() - begin;
+        ++waits_;
+        return;
+    }
     uint64_t done = 0;
     VK_CHECK(vkGetSemaphoreCounterValue(ctx_.device, timeline_, &done));
     if (done >= value) return;
@@ -260,14 +303,21 @@ uint64_t Renderer::submit(bool wait) {
         ti.signalSemaphoreValueCount = submit_signal_ != VK_NULL_HANDLE ? 2 : 1;
         ti.pSignalSemaphoreValues = signal_values;
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        si.pNext = &ti;
+        if (ctx_.timeline_semaphore) si.pNext = &ti;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd_;
-        si.signalSemaphoreCount = ti.signalSemaphoreValueCount;
-        si.pSignalSemaphores = signals;
+        if (ctx_.timeline_semaphore) {
+            si.signalSemaphoreCount = ti.signalSemaphoreValueCount;
+            si.pSignalSemaphores = signals;
+        } else if (submit_signal_ != VK_NULL_HANDLE) {
+            si.signalSemaphoreCount = 1;
+            si.pSignalSemaphores = &signals[1];
+        }
         if (submit_wait_ != VK_NULL_HANDLE) {
-            ti.waitSemaphoreValueCount = 1;
-            ti.pWaitSemaphoreValues = &wait_value;
+            if (ctx_.timeline_semaphore) {
+                ti.waitSemaphoreValueCount = 1;
+                ti.pWaitSemaphoreValues = &wait_value;
+            }
             si.waitSemaphoreCount = 1;
             si.pWaitSemaphores = &wait;
             si.pWaitDstStageMask = &wait_stage;
@@ -281,9 +331,14 @@ uint64_t Renderer::submit(bool wait) {
                 again.pCommandBuffers = &cmd_;
                 VK_CHECK(vkQueueSubmit(ctx_.queue, 1, &again, VK_NULL_HANDLE));
             }
-            VK_CHECK(vkQueueSubmit(ctx_.queue, 1, &si, VK_NULL_HANDLE));
+            VkFence fence = VK_NULL_HANDLE;
+            if (!ctx_.timeline_semaphore) {
+                fence = slots_[slot_].fence;
+                VK_CHECK(vkResetFences(ctx_.device, 1, &fence));
+            }
+            VK_CHECK(vkQueueSubmit(ctx_.queue, 1, &si, fence));
+            slots_[slot_].value = value;
         }
-        slots_[slot_].value = value;
         slot_ = (slot_ + 1) % kSlots;
         for (uint32_t c = 0; c < UploadRing::kChunks; ++c) {
             if (chunks_touched_ & (1u << c)) chunk_value_[c] = value;
@@ -305,12 +360,7 @@ uint64_t Renderer::flush() { return submit(false); }
 
 // From the command processor's retirement thread.
 void Renderer::wait_for(uint64_t value) {
-    VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
-    wi.semaphoreCount = 1;
-    wi.pSemaphores = &timeline_;
-    wi.pValues = &value;
-    const VkResult r = vkWaitSemaphores(ctx_.device, &wi, 10'000'000'000ull);
-    if (r != VK_SUCCESS) fatal("Vulkan: the GPU did not finish a submission (%d)", static_cast<int>(r));
+    wait_value(value);
 }
 
 void Renderer::sync() { submit(true); }
