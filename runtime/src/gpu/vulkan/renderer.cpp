@@ -360,7 +360,25 @@ uint64_t Renderer::flush() { return submit(false); }
 
 // From the command processor's retirement thread.
 void Renderer::wait_for(uint64_t value) {
-    wait_value(value);
+    if (ctx_.timeline_semaphore) {
+        VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+        wi.semaphoreCount = 1;
+        wi.pSemaphores = &timeline_;
+        wi.pValues = &value;
+        const VkResult r = vkWaitSemaphores(ctx_.device, &wi, 10'000'000'000ull);
+        if (r != VK_SUCCESS) fatal("Vulkan: the GPU did not finish a submission (%d)", static_cast<int>(r));
+        return;
+    }
+    std::lock_guard lock(queue_mutex_);
+    if (completed_.load(std::memory_order_relaxed) >= value) return;
+    const Slot* chosen = nullptr;
+    for (const Slot& slot : slots_) {
+        if (slot.value >= value && slot.value != 0 && (chosen == nullptr || slot.value < chosen->value)) chosen = &slot;
+    }
+    if (chosen == nullptr) fatal("Vulkan: no fence tracks submission %llu", static_cast<unsigned long long>(value));
+    const VkResult r = vkWaitForFences(ctx_.device, 1, &chosen->fence, VK_TRUE, 10'000'000'000ull);
+    if (r != VK_SUCCESS) fatal("Vulkan: the GPU did not finish a submission (%d)", static_cast<int>(r));
+    completed_.store(std::max(completed_.load(std::memory_order_relaxed), chosen->value), std::memory_order_relaxed);
 }
 
 void Renderer::sync() { submit(true); }
