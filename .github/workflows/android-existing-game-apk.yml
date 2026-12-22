@@ -1,0 +1,46 @@
+name: Android APK for an existing game
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    name: Android ARM64 update APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NDK_VERSION: 30.0.16248370
+      WORK: /home/runner/android-update
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Android SDK packages
+        run: |
+          bt=$(sed -n 's/^build_tools_version=//p' tools/android/apk.sh)
+          platform=$(sed -n 's/^platform=//p' tools/android/apk.sh)
+          sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          { yes || :; } | "$sdkmanager" --licenses > /dev/null
+          "$sdkmanager" --install "ndk;$NDK_VERSION" "build-tools;$bt" "platforms;$platform" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ninja-build librsvg2-bin
+      - run: python3 tools/setup_deps.py
+      - name: Build native launcher (without the unused game build kit)
+        run: LAUNCHER=1 tools/android/build.sh arm64-v8a "$WORK/deps" "$WORK/build-arm64-v8a"
+      - name: Package and check APK
+        run: |
+          tools/android/apk.sh "$WORK/deps" "$WORK/apk" "arm64-v8a=$WORK/build-arm64-v8a"
+          python3 tools/android/check_apk.py "$WORK/apk/golden-fist-launcher-debug.apk" --abi arm64-v8a
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-apk-existing-game-arm64
+          path: ${{ env.WORK }}/apk/golden-fist-launcher-debug.apk
+          compression-level: 0
+          if-no-files-found: error
